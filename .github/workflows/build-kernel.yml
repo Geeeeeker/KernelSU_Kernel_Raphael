@@ -153,7 +153,7 @@ jobs:
         if: env.KSU_VARIANT != 'none'
         run: bash scripts/kernelsu.sh
 
-      - name: Integrate NoMount (5.4, manual built-in, v1.1.1)
+      - name: Integrate NoMount (5.4, v1.1.1 flat layout)
         run: |
           set -euo pipefail
           KDIR="kernel_workspace/android-kernel"
@@ -161,49 +161,62 @@ jobs:
           WORK_DIR="$(mktemp -d)"
           trap 'rm -rf "$WORK_DIR"' EXIT
 
-          echo "[*] Downloading NoMount v1.1.1 archive..."
+          echo "[*] Downloading NoMount v1.1.1..."
           curl -fsSL "$NOMOUNT_ZIP" -o "$WORK_DIR/nomount.zip"
           unzip -q "$WORK_DIR/nomount.zip" -d "$WORK_DIR/extracted"
-
-          # 定位解压后的顶层目录 (nomount-1.1.1)
           SRC_DIR="$(find "$WORK_DIR/extracted" -maxdepth 1 -type d -name 'nomount-*' | head -n1)"
           if [ -z "$SRC_DIR" ]; then
             echo "[!] Extracted directory not found."
             exit 1
           fi
 
-          # ========== 1. 复制 NoMount 源码到 fs/nomount/ ==========
-          # NoMount 的源码位于 kernel/src/，需要整体复制过去
-          mkdir -p "$KDIR/fs/nomount"
-          cp -f "$SRC_DIR"/kernel/src/* "$KDIR/fs/nomount/"
-          echo "[*] Copied NoMount sources to fs/nomount/"
+          # 1) 清理之前误建的目录和错误规则
+          rm -rf "$KDIR/fs/nomount"
+          sed -i '/obj-\$(CONFIG_NOMOUNT) += nomount\//d' "$KDIR/fs/Makefile" || true
+          sed -i '/source "fs\/nomount\/Kconfig"/d' "$KDIR/fs/Kconfig" || true
 
-          # ========== 2. 接入 fs/Kconfig ==========
-          # 幂等检查，避免重复添加
-          if ! grep -q 'source "fs/nomount/Kconfig"' "$KDIR/fs/Kconfig"; then
-            echo 'source "fs/nomount/Kconfig"' >> "$KDIR/fs/Kconfig"
-            echo "[*] Added source \"fs/nomount/Kconfig\" to fs/Kconfig"
+          # 2) 动态定位 nomount.c 和 nomount.h（v1.1.1 位于 kernel/ 下）
+          NOM_C="$(find "$SRC_DIR/kernel" -name 'nomount.c' | head -n1)"
+          NOM_H="$(find "$SRC_DIR/kernel" -name 'nomount.h' | head -n1)"
+          if [ -z "$NOM_C" ] || [ -z "$NOM_H" ]; then
+            echo "[!] nomount.c or nomount.h not found:"
+            find "$SRC_DIR" -maxdepth 4 -type f
+            exit 1
+          fi
+          echo "[*] Found: $NOM_C"
+          echo "[*] Found: $NOM_H"
+
+          # 3) 复制到 fs/ 根目录（匹配补丁里的 fs/nomount.o）
+          cp -f "$NOM_C" "$KDIR/fs/nomount.c"
+          cp -f "$NOM_H" "$KDIR/fs/nomount.h"
+          echo "[*] Copied nomount.c/.h into fs/"
+
+          # 4) 应用 5.4 集成补丁
+          PATCH_FILE="$SRC_DIR/kernel/patches/nomount_5.4_kernel_integration.patch"
+          if [ ! -f "$PATCH_FILE" ]; then
+            echo "[!] Patch not found: $PATCH_FILE"
+            exit 1
+          fi
+          echo "[*] Applying $PATCH_FILE ..."
+          patch -p1 -d "$KDIR" --forward < "$PATCH_FILE" || true
+
+          # 5) 确保 fs/Makefile 有 nomount.o 规则
+          if ! grep -q 'nomount\.o' "$KDIR/fs/Makefile"; then
+            echo 'obj-$(CONFIG_NOMOUNT) += nomount.o' >> "$KDIR/fs/Makefile"
+            echo "[*] Added obj-$(CONFIG_NOMOUNT) += nomount.o"
           else
-            echo "[*] fs/Kconfig already sources nomount/Kconfig"
+            echo "[*] fs/Makefile already has nomount.o rule"
           fi
 
-          # ========== 3. 接入 fs/Makefile ==========
-          # 幂等检查，避免重复添加
-          if ! grep -q 'obj-$(CONFIG_NOMOUNT) += nomount/' "$KDIR/fs/Makefile"; then
-            echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> "$KDIR/fs/Makefile"
-            echo "[*] Added obj-$(CONFIG_NOMOUNT) += nomount/ to fs/Makefile"
-          else
-            echo "[*] fs/Makefile already has the nomount rule"
-          fi
-
-          # ========== 4. 确保 CONFIG_NOMOUNT=y 在 defconfig 中 ==========
+          # 6) 确保 defconfig 启用 CONFIG_NOMOUNT 并关闭 HEADERS_INSTALL
           DEFCONFIG="$KDIR/arch/arm64/configs/raphael_defconfig"
-          if [ -f "$DEFCONFIG" ] && ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
-            echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
-            echo "[*] Appended CONFIG_NOMOUNT=y to raphael_defconfig"
+          if [ -f "$DEFCONFIG" ]; then
+            grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG" || echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
+            sed -i 's/^CONFIG_HEADERS_INSTALL=y/# CONFIG_HEADERS_INSTALL is not set/' "$DEFCONFIG"
+            echo "[*] Updated raphael_defconfig (CONFIG_NOMOUNT=y, HEADERS_INSTALL off)"
           fi
 
-          echo "[*] NoMount manual built-in integration complete."
+          echo "[*] NoMount integration done."
         
       - name: Apply user fixes and drivers
         run: bash scripts/user.sh

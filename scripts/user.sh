@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# 强制使用 llvm-objcopy，避免 GNU objcopy 处理 LLVM IR 时的兼容性问题
+export OBJCOPY=llvm-objcopy
+export OBJDUMP=llvm-objdump
+export NM=llvm-nm
+
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -78,62 +83,41 @@ fi
 echo "[*] rtl8188eus integration complete."
 
 # ============================================================
-# 修复 arm64 pi 目录 LTO/objcopy 冲突（安全版本）
-# 关键：先 git checkout 恢复，再用 echo 追加（不用 sed a）
+# 修复 arm64 pi 目录 LTO/objcopy 冲突（最终版本）
 # ============================================================
-echo "[*] Fixing arm64 pi LTO/objcopy issues (safe mode)..."
+echo "[*] Fixing arm64 pi LTO/objcopy issues (final)..."
 
 PI_MAKEFILE="arch/arm64/kernel/pi/Makefile"
 
 if [ -f "$PI_MAKEFILE" ]; then
 
-    # --------------------------------------------------------
-    # Step 1: 恢复原始 Makefile（清掉之前 sed a 造成的 tab 缩进破坏）
-    # --------------------------------------------------------
+    # 1. 恢复原始文件，清除之前可能造成的语法破坏
     git checkout -- "$PI_MAKEFILE" 2>/dev/null || true
-    echo "[*] Restored $PI_MAKEFILE from git"
 
-    # --------------------------------------------------------
-    # Step 2: 检查是否已经有 filter-out LTO 的规则（内核通常自带）
-    # --------------------------------------------------------
-    if grep -q 'filter-out.*CC_FLAGS_LTO' "$PI_MAKEFILE"; then
-        echo "[*] filter-out LTO rule already present (kernel native)"
-    else
-        echo "[*] Appending filter-out LTO rule..."
-        printf '\n# disable LTO for pi objects\nKBUILD_CFLAGS := $(filter-out $(CC_FLAGS_LTO), $(KBUILD_CFLAGS))\n' >> "$PI_MAKEFILE"
+    # 2. 确保标准的 filter-out LTO 规则存在
+    if ! grep -q 'filter-out.*CC_FLAGS_LTO' "$PI_MAKEFILE"; then
+        echo 'KBUILD_CFLAGS := $(filter-out $(CC_FLAGS_LTO), $(KBUILD_CFLAGS))' >> "$PI_MAKEFILE"
+        echo "[*] Appended filter-out LTO rule"
     fi
 
-    # --------------------------------------------------------
-    # Step 3: 兜底追加 -fno-lto（用 echo，不会引入 tab）
-    # 注意：用 += 而不是 :=，不会覆盖已有的 KBUILD_CFLAGS
-    # --------------------------------------------------------
-    if grep -q -- '-fno-lto' "$PI_MAKEFILE"; then
-        echo "[*] -fno-lto already present"
-    else
+    # 3. 兜底：强制追加 -fno-lto，用 echo 避免 sed 的 tab 缩进问题
+    if ! grep -q -- '-fno-lto' "$PI_MAKEFILE"; then
         echo 'KBUILD_CFLAGS += -fno-lto' >> "$PI_MAKEFILE"
-        echo "[*] Appended -fno-lto to KBUILD_CFLAGS"
+        echo "[*] Appended -fno-lto fallback"
     fi
 
-    # --------------------------------------------------------
-    # Step 4: 修复 objcopy --target 回归（只做字符串替换，安全）
-    # --------------------------------------------------------
+    # 4. 修复 objcopy --target 回归：替换为 --output-target
     if grep -q -- '--target=' "$PI_MAKEFILE"; then
         sed -i 's/--target=/--output-target=/g' "$PI_MAKEFILE"
-        echo "[*] Replaced --target -> --output-target"
+        echo "[*] Replaced --target with --output-target"
     fi
 
-    # --------------------------------------------------------
-    # 自检：确保 Makefile 里没有 tab 开头的多余行
-    # --------------------------------------------------------
-    if grep -n '^	' "$PI_MAKEFILE" | head -5; then
-        echo "[!] Warning: tab-indented lines detected, please inspect:"
-        grep -n '^	' "$PI_MAKEFILE" | head -10
-    fi
+    # 5. 自检：打印最终文件的前 20 行，便于确认
+    echo "[*] Final top of pi/Makefile:"
+    head -20 "$PI_MAKEFILE"
 
-    echo "[*] Final pi/Makefile top 25 lines:"
-    head -25 "$PI_MAKEFILE"
 else
-    echo "[!] Warning: $PI_MAKEFILE not found, skipping pi fixes."
+    echo "[!] Warning: $PI_MAKEFILE not found."
 fi
 
 # ============================================================

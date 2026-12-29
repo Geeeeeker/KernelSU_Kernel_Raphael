@@ -103,3 +103,31 @@ if [ -f "$PI_MAKEFILE" ]; then
 else
     echo "[!] Warning: $PI_MAKEFILE not found, skipping LTO patch."
 fi
+
+# ============================================================
+# 修复 SUSFS 在 6.12+ 内核上的编译错误
+# ============================================================
+echo "[*] Fixing SUSFS compilation issues for 6.12+..."
+
+SUSFS_FILE="fs/susfs.c"
+SUSFS_MAKEFILE="fs/Makefile"
+
+# 1. 修复 vmalloc/vfree 未声明：添加 linux/vmalloc.h 头文件
+if [ -f "$SUSFS_FILE" ]; then
+    if ! grep -q '#include <linux/vmalloc.h>' "$SUSFS_FILE"; then
+        # 在第一个 #include 之后插入
+        sed -i '/^#include/a #include <linux/vmalloc.h>' "$SUSFS_FILE"
+        echo "[*] Added #include <linux/vmalloc.h> to $SUSFS_FILE"
+    fi
+fi
+
+# 2. 修复 -Wmissing-prototypes：为 susfs.o 关闭该警告
+if [ -f "$SUSFS_MAKEFILE" ]; then
+    if ! grep -q 'susfs.o.*missing-prototypes' "$SUSFS_MAKEFILE"; then
+        # 在 Makefile 末尾追加针对 susfs.o 的编译选项
+        echo 'CFLAGS_susfs.o += -Wno-missing-prototypes' >> "$SUSFS_MAKEFILE"
+        echo "[*] Added -Wno-missing-prototypes for susfs.o in $SUSFS_MAKEFILE"
+    fi
+fi
+
+echo "[*] SUSFS compilation fixes applied."

@@ -153,24 +153,23 @@ jobs:
         if: env.KSU_VARIANT != 'none'
         run: bash scripts/kernelsu.sh
 
-      - name: Integrate NoMount (5.4, setup.sh)
+      - name: Integrate NoMount (5.4 via setup.sh)
         run: |
           set -euo pipefail
           KDIR="kernel_workspace/android-kernel"
 
-          # 使用官方 setup.sh 自动完成集成
-          # 默认会使用 dev 分支，也可以显式指定
-          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -s dev
+          # 在 kernel 源码树的根目录执行 setup.sh
+          cd "$KDIR"
+          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash
 
           echo "[*] NoMount setup.sh executed."
 
-          # setup.sh 通常会自动修改 defconfig，但为保险起见，仍检查并追加
-          DEFCONFIG="$KDIR/arch/arm64/configs/raphael_defconfig"
+          # 确保 CONFIG_NOMOUNT=y 被写入 defconfig
+          DEFCONFIG="arch/arm64/configs/raphael_defconfig"
           if [ -f "$DEFCONFIG" ] && ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
             echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
             echo "[*] CONFIG_NOMOUNT=y appended to raphael_defconfig"
           fi
-
         
       - name: Apply user fixes and drivers
         run: bash scripts/user.sh

@@ -2,32 +2,18 @@ name: Build Kernel
 
 on:
   workflow_dispatch:
-    # GitHub allows at most 10 workflow_dispatch inputs, so these are the knobs
-    # worth changing per-run. Everything else lives in the config file selected
-    # by `config`, so a fork can keep one profile per device.
     inputs:
       config:
         description: "Config file to build (path, relative to the repo root)"
         required: false
         default: "config.env"
         type: string
-      # "config" on the options below means "use whatever the config file says".
-      # It is the default so that running the form without touching anything
-      # reproduces exactly what your profile describes.
       ksu_variant:
         description: "KernelSU variant"
         required: false
         default: "config"
         type: choice
-        options:
-          - config
-          - none
-          - kernelsu
-          - kernelsu-next
-          - sukisu-ultra
-          - resukisu
-          - rsuntk
-          - backslashxx
+        options: [config, none, kernelsu, kernelsu-next, sukisu-ultra, resukisu, rsuntk, backslashxx]
       ksu_ref:
         description: "KernelSU branch/tag/commit (blank = best default for your kernel)"
         required: false
@@ -87,7 +73,6 @@ on:
       extra_defconfig: { required: false, default: "",           type: string }
       publish_release: { required: false, default: false,        type: boolean }
 
-# Only one build per ref at a time; a newer run supersedes an older one.
 concurrency:
   group: build-kernel-${{ github.ref }}-${{ inputs.config }}
   cancel-in-progress: true
@@ -114,7 +99,6 @@ jobs:
       CCACHE_NOHASHDIR: "true"
       CCACHE_HARDLINK: "true"
 
-      # workflow inputs -> IN_* overrides consumed by scripts/config.sh
       IN_KSU_VARIANT: ${{ inputs.ksu_variant }}
       IN_KSU_REF: ${{ inputs.ksu_ref }}
       IN_KSU_HOOK_MODE: ${{ inputs.hook_mode }}
@@ -144,8 +128,6 @@ jobs:
 
       - name: Add swap space
         run: |
-          # LTO links are memory-hungry and the runner has 16GB; a swap file is
-          # cheaper and more predictable than an unpinned third-party action.
           sudo fallocate -l 8G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile
@@ -155,10 +137,6 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          # Kept deliberately lean. The historical list here was copied from the
-          # full AOSP platform build docs and pulled in ~40 packages a kernel
-          # build never touches, several of which no longer exist on current
-          # Ubuntu (python2, lib32ncurses5-dev, ...).
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache cpio curl device-tree-compiler flex \
             git libelf-dev libssl-dev lz4 make python3 rsync unzip zip zstd \
@@ -175,10 +153,25 @@ jobs:
         if: env.KSU_VARIANT != 'none'
         run: bash scripts/kernelsu.sh
 
+      # ========== 新增：集成 NoMount ==========
+      - name: Integrate NoMount
+        if: env.ENABLE_NOMOUNT == 'true'
+        run: |
+          set -euo pipefail
+          NOMOUNT_DIR="${{ github.workspace }}/nomount"
+          rm -rf "$NOMOUNT_DIR"
+          git clone --depth 1 "${{ env.NOMOUNT_REPO }}" "$NOMOUNT_DIR"
+          cp "$NOMOUNT_DIR/kernel/nomount.c" kernel_workspace/android-kernel/fs/
+          cp "$NOMOUNT_DIR/kernel/nomount.h" kernel_workspace/android-kernel/fs/
+          patch -p1 -d kernel_workspace/android-kernel < "$NOMOUNT_DIR/kernel/patches/${{ env.NOMOUNT_PATCH }}"
+          echo "NoMount integrated successfully."
+          # 通过 EXTRA_DEFCONFIG 注入配置
+          echo "CONFIG_NOMOUNT=y" >> "$GITHUB_ENV"
+        # ========================================
+
       - name: Apply kernel patches
         run: bash scripts/patches.sh all
         
-      # ⬇️ 新增：编译前修复 fair.c + 添加 rtl8188eus
       - name: Apply user fixes and drivers
         run: bash scripts/user.sh
         
@@ -192,7 +185,6 @@ jobs:
       - name: Build kernel
         run: bash scripts/build.sh all
 
-      # ⬇️ 新增：编译内核模块 + 用户态工具（依赖 out/.config）
       - name: Build USB/IP modules and userspace tools
         run: bash scripts/usbip.sh
         
@@ -255,8 +247,6 @@ jobs:
           name: usbip-arm64-bundle
           path: usbip-arm64-bundle.tar.gz
           
-  # Publishing is a separate job so the build itself runs with a read-only
-  # token; only this job gets contents:write, and only when asked for.
   release:
     name: Publish release
     needs: build

@@ -153,23 +153,57 @@ jobs:
         if: env.KSU_VARIANT != 'none'
         run: bash scripts/kernelsu.sh
 
-      - name: Integrate NoMount (5.4 via setup.sh)
+      - name: Integrate NoMount (5.4, manual built-in, v1.1.1)
         run: |
           set -euo pipefail
           KDIR="kernel_workspace/android-kernel"
+          NOMOUNT_ZIP="https://github.com/maxsteeel/nomount/archive/refs/tags/v1.1.1.zip"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
 
-          # 在 kernel 源码树的根目录执行 setup.sh
-          cd "$KDIR"
-          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash
+          echo "[*] Downloading NoMount v1.1.1 archive..."
+          curl -fsSL "$NOMOUNT_ZIP" -o "$WORK_DIR/nomount.zip"
+          unzip -q "$WORK_DIR/nomount.zip" -d "$WORK_DIR/extracted"
 
-          echo "[*] NoMount setup.sh executed."
+          # 定位解压后的顶层目录 (nomount-1.1.1)
+          SRC_DIR="$(find "$WORK_DIR/extracted" -maxdepth 1 -type d -name 'nomount-*' | head -n1)"
+          if [ -z "$SRC_DIR" ]; then
+            echo "[!] Extracted directory not found."
+            exit 1
+          fi
 
-          # 确保 CONFIG_NOMOUNT=y 被写入 defconfig
-          DEFCONFIG="arch/arm64/configs/raphael_defconfig"
+          # ========== 1. 复制 NoMount 源码到 fs/nomount/ ==========
+          # NoMount 的源码位于 kernel/src/，需要整体复制过去
+          mkdir -p "$KDIR/fs/nomount"
+          cp -f "$SRC_DIR"/kernel/src/* "$KDIR/fs/nomount/"
+          echo "[*] Copied NoMount sources to fs/nomount/"
+
+          # ========== 2. 接入 fs/Kconfig ==========
+          # 幂等检查，避免重复添加
+          if ! grep -q 'source "fs/nomount/Kconfig"' "$KDIR/fs/Kconfig"; then
+            echo 'source "fs/nomount/Kconfig"' >> "$KDIR/fs/Kconfig"
+            echo "[*] Added source \"fs/nomount/Kconfig\" to fs/Kconfig"
+          else
+            echo "[*] fs/Kconfig already sources nomount/Kconfig"
+          fi
+
+          # ========== 3. 接入 fs/Makefile ==========
+          # 幂等检查，避免重复添加
+          if ! grep -q 'obj-$(CONFIG_NOMOUNT) += nomount/' "$KDIR/fs/Makefile"; then
+            echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> "$KDIR/fs/Makefile"
+            echo "[*] Added obj-$(CONFIG_NOMOUNT) += nomount/ to fs/Makefile"
+          else
+            echo "[*] fs/Makefile already has the nomount rule"
+          fi
+
+          # ========== 4. 确保 CONFIG_NOMOUNT=y 在 defconfig 中 ==========
+          DEFCONFIG="$KDIR/arch/arm64/configs/raphael_defconfig"
           if [ -f "$DEFCONFIG" ] && ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
             echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
-            echo "[*] CONFIG_NOMOUNT=y appended to raphael_defconfig"
+            echo "[*] Appended CONFIG_NOMOUNT=y to raphael_defconfig"
           fi
+
+          echo "[*] NoMount manual built-in integration complete."
         
       - name: Apply user fixes and drivers
         run: bash scripts/user.sh

@@ -78,21 +78,19 @@ fi
 echo "[*] rtl8188eus integration complete."
 
 # ============================================================
-# 修复 arm64 pi 目录的 LTO / objcopy 冲突
+# 顽固修复：arm64 pi 目录 LTO / objcopy 冲突
+# 放在 user.sh 最末尾，确保不被后续步骤覆盖
 # ============================================================
-echo "[*] Fixing arm64 pi LTO/objcopy issues..."
+echo "[*] Applying stubborn fixes for arm64 pi..."
 
 PI_MAKEFILE="arch/arm64/kernel/pi/Makefile"
 
 if [ -f "$PI_MAKEFILE" ]; then
 
-    # --------------------------------------------------------
-    # 1. 强制禁用 LTO（幂等，精确插入到第一个 KBUILD_CFLAGS 赋值之后）
-    # --------------------------------------------------------
-    if grep -q 'filter-out.*CC_FLAGS_LTO' "$PI_MAKEFILE"; then
-        echo "[*] LTO disable rule already present in $PI_MAKEFILE"
-    else
-        echo "[*] Inserting LTO disable rule into $PI_MAKEFILE..."
+    # ---------- 路径一：标准 filter-out（带位置校验） ----------
+    if ! grep -q 'filter-out.*CC_FLAGS_LTO' "$PI_MAKEFILE"; then
+        echo "[*] Inserting filter-out rule into $PI_MAKEFILE..."
+        # 在第一个 KBUILD_CFLAGS := 之后插入，避免被后续 += 覆盖
         awk '
             /^KBUILD_CFLAGS[[:space:]]*:=/ && !done {
                 print
@@ -104,12 +102,16 @@ if [ -f "$PI_MAKEFILE" ]; then
             }
             { print }
         ' "$PI_MAKEFILE" > "${PI_MAKEFILE}.tmp" && mv "${PI_MAKEFILE}.tmp" "$PI_MAKEFILE"
-        echo "[*] LTO disable rule inserted after first KBUILD_CFLAGS assignment."
     fi
 
-    # --------------------------------------------------------
-    # 2. 修复 objcopy 的 --target 回归（替换为 --output-target）
-    # --------------------------------------------------------
+    # ---------- 路径二：兜底 -fno-lto（覆盖所有可能遗漏） ----------
+    # 即使 filter-out 因某种原因未生效，-fno-lto 也能直接让 clang 输出 ELF
+    if ! grep -q -- '-fno-lto' "$PI_MAKEFILE"; then
+        echo "[*] Appending -fno-lto to KBUILD_CFLAGS as fallback..."
+        sed -i '/^KBUILD_CFLAGS/a KBUILD_CFLAGS += -fno-lto' "$PI_MAKEFILE"
+    fi
+
+    # ---------- 处理 objcopy --target 回归 ----------
     if grep -q -- '--target=' "$PI_MAKEFILE"; then
         sed -i 's/--target=/--output-target=/g' "$PI_MAKEFILE"
         echo "[*] Replaced --target with --output-target in $PI_MAKEFILE"
@@ -119,7 +121,7 @@ else
     echo "[!] Warning: $PI_MAKEFILE not found, skipping pi fixes."
 fi
 
-echo "[*] arm64 pi fixes complete."
+echo "[*] Stubborn pi fixes applied."
 
 # ============================================================
 # 修复 SUSFS 在 6.12+ 内核上的编译错误

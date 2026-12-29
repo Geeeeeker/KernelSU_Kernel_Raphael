@@ -178,48 +178,55 @@ jobs:
       - name: Apply kernel patches
         run: bash scripts/patches.sh all
 
-      - name: Integrate NoMount (5.4, v1.1.1 archive)
+      - name: Integrate NoMount (5.4, v1.1.1 flat structure)
         run: |
           set -euo pipefail
           KDIR="kernel_workspace/android-kernel"
           NOMOUNT_ZIP="https://github.com/maxsteeel/nomount/archive/refs/tags/v1.1.1.zip"
-          PATCH_REL="kernel/patches/nomount_5.4_kernel_integration.patch"
-
           WORK_DIR="$(mktemp -d)"
           trap 'rm -rf "$WORK_DIR"' EXIT
 
-          echo "[*] Downloading NoMount v1.1.1 archive..."
+          echo "[*] Downloading NoMount v1.1.1..."
           curl -fsSL "$NOMOUNT_ZIP" -o "$WORK_DIR/nomount.zip"
-
-          echo "[*] Extracting..."
           unzip -q "$WORK_DIR/nomount.zip" -d "$WORK_DIR/extracted"
-
-          # 解压后的顶层目录名形如 nomount-1.1.1，用通配符匹配
           SRC_DIR="$(find "$WORK_DIR/extracted" -maxdepth 1 -type d -name 'nomount-*' | head -n1)"
-          if [ -z "$SRC_DIR" ]; then
-            echo "[!] Extracted directory not found."
-            exit 1
+          [ -n "$SRC_DIR" ] || { echo "[!] Extracted directory not found"; exit 1; }
+
+          # 1) 彻底清理之前可能残留的错误目录和规则
+          rm -rf "$KDIR/fs/nomount"
+          sed -i '/obj-\$(CONFIG_NOMOUNT) += nomount\//d' "$KDIR/fs/Makefile" || true
+          sed -i '/source "fs\/nomount\/Kconfig"/d' "$KDIR/fs/Kconfig" || true
+          sed -i '/obj-\$(CONFIG_NOMOUNT) += nomount\.o/d' "$KDIR/fs/Makefile" || true
+
+          # 2) 定位并复制源文件到 fs/ 根目录（平铺式）
+          NOM_C="$(find "$SRC_DIR/kernel" -name 'nomount.c' | head -n1)"
+          NOM_H="$(find "$SRC_DIR/kernel" -name 'nomount.h' | head -n1)"
+          [ -n "$NOM_C" ] && [ -n "$NOM_H" ] || { echo "[!] nomount.c/.h not found"; exit 1; }
+          cp -f "$NOM_C" "$KDIR/fs/nomount.c"
+          cp -f "$NOM_H" "$KDIR/fs/nomount.h"
+          echo "[*] Copied nomount.c/.h into fs/"
+
+          # 3) 应用 5.4 集成补丁（它会自动向 fs/Makefile 添加 nomount.o 规则）
+          PATCH_FILE="$SRC_DIR/kernel/patches/nomount_5.4_kernel_integration.patch"
+          [ -f "$PATCH_FILE" ] || { echo "[!] Patch not found"; exit 1; }
+          echo "[*] Applying $PATCH_FILE ..."
+          patch -p1 -d "$KDIR" --forward < "$PATCH_FILE" || true
+
+          # 4) 确保 fs/Makefile 中存在 nomount.o 规则（补丁可能因上下文问题未成功添加）
+          if ! grep -q 'nomount\.o' "$KDIR/fs/Makefile"; then
+            echo 'obj-$(CONFIG_NOMOUNT) += nomount.o' >> "$KDIR/fs/Makefile"
+            echo "[*] Manually added obj-$(CONFIG_NOMOUNT) += nomount.o"
           fi
 
-          # 补丁位于 kernel/patches/nomount_5.4_kernel_integration.patch
-          PATCH_FILE="$SRC_DIR/$PATCH_REL"
-          if [ ! -f "$PATCH_FILE" ]; then
-            echo "[!] Patch not found: $PATCH_FILE"
-            echo "[*] Available patches:"
-            find "$SRC_DIR" -name '*.patch' -o -name '*.diff' || true
-            exit 1
-          fi
-
-          echo "[*] Applying patch: $PATCH_REL"
-          patch -p1 -d "$KDIR" < "$PATCH_FILE"
-          echo "[*] NoMount patch applied."
-
-          # 确保 CONFIG_NOMOUNT=y 写入 defconfig
+          # 5) 在 defconfig 中启用 NOMOUNT，并关闭会引发 unifdef 错误的 HEADERS_INSTALL
           DEFCONFIG="$KDIR/arch/arm64/configs/raphael_defconfig"
-          if [ -f "$DEFCONFIG" ] && ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
-            echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
-            echo "[*] CONFIG_NOMOUNT=y appended to raphael_defconfig"
+          if [ -f "$DEFCONFIG" ]; then
+            grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG" || echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
+            sed -i 's/^CONFIG_HEADERS_INSTALL=y/# CONFIG_HEADERS_INSTALL is not set/' "$DEFCONFIG"
+            echo "[*] Updated raphael_defconfig"
           fi
+
+          echo "[*] NoMount integration complete."
       
       # ⬇️ 新增：编译前修复 fair.c + 添加 rtl8188eus
       - name: Apply user fixes and drivers

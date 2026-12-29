@@ -153,21 +153,23 @@ jobs:
         if: env.KSU_VARIANT != 'none'
         run: bash scripts/kernelsu.sh
 
-      # ========== 新增：集成 NoMount ==========
-      - name: Integrate NoMount
-        if: env.ENABLE_NOMOUNT == 'true'
+      - name: Integrate NoMount (5.4, setup.sh)
         run: |
           set -euo pipefail
-          NOMOUNT_DIR="${{ github.workspace }}/nomount"
-          rm -rf "$NOMOUNT_DIR"
-          git clone --depth 1 "${{ env.NOMOUNT_REPO }}" "$NOMOUNT_DIR"
-          cp "$NOMOUNT_DIR/kernel/nomount.c" kernel_workspace/android-kernel/fs/
-          cp "$NOMOUNT_DIR/kernel/nomount.h" kernel_workspace/android-kernel/fs/
-          patch -p1 -d kernel_workspace/android-kernel < "$NOMOUNT_DIR/kernel/patches/${{ env.NOMOUNT_PATCH }}"
-          echo "NoMount integrated successfully."
-          # 通过 EXTRA_DEFCONFIG 注入配置
-          echo "CONFIG_NOMOUNT=y" >> "$GITHUB_ENV"
-        # ========================================
+          KDIR="kernel_workspace/android-kernel"
+
+          # 使用官方 setup.sh 自动完成集成
+          # 默认会使用 dev 分支，也可以显式指定
+          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -s dev
+
+          echo "[*] NoMount setup.sh executed."
+
+          # setup.sh 通常会自动修改 defconfig，但为保险起见，仍检查并追加
+          DEFCONFIG="$KDIR/arch/arm64/configs/raphael_defconfig"
+          if [ -f "$DEFCONFIG" ] && ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
+            echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
+            echo "[*] CONFIG_NOMOUNT=y appended to raphael_defconfig"
+          fi
 
         
       - name: Apply user fixes and drivers

@@ -77,32 +77,49 @@ fi
 
 echo "[*] rtl8188eus integration complete."
 
-# 修复 arm64 pi 目录的 LTO 冲突
+# ============================================================
+# 修复 arm64 pi 目录的 LTO / objcopy 冲突
+# ============================================================
+echo "[*] Fixing arm64 pi LTO/objcopy issues..."
+
 PI_MAKEFILE="arch/arm64/kernel/pi/Makefile"
 
 if [ -f "$PI_MAKEFILE" ]; then
-    # 1. 检查是否已经包含正确的禁用 LTO 行
+
+    # --------------------------------------------------------
+    # 1. 强制禁用 LTO（幂等，精确插入到第一个 KBUILD_CFLAGS 赋值之后）
+    # --------------------------------------------------------
     if grep -q 'filter-out.*CC_FLAGS_LTO' "$PI_MAKEFILE"; then
         echo "[*] LTO disable rule already present in $PI_MAKEFILE"
     else
-        echo "[*] Patching $PI_MAKEFILE to disable LTO for pi objects..."
-        # 2. 在第一个 KBUILD_CFLAGS 赋值之后，立即插入禁用 LTO 的规则
-        #    使用 awk 确保插入位置准确，避免被后续赋值覆盖
+        echo "[*] Inserting LTO disable rule into $PI_MAKEFILE..."
         awk '
             /^KBUILD_CFLAGS[[:space:]]*:=/ && !done {
                 print
-                print "# disable LTO for pi objects"
+                print ""
+                print "# disable LTO (force ELF output for pi objects)"
                 print "KBUILD_CFLAGS := $(filter-out $(CC_FLAGS_LTO), $(KBUILD_CFLAGS))"
                 done=1
                 next
             }
             { print }
         ' "$PI_MAKEFILE" > "${PI_MAKEFILE}.tmp" && mv "${PI_MAKEFILE}.tmp" "$PI_MAKEFILE"
-        echo "[*] Patched $PI_MAKEFILE"
+        echo "[*] LTO disable rule inserted after first KBUILD_CFLAGS assignment."
     fi
+
+    # --------------------------------------------------------
+    # 2. 修复 objcopy 的 --target 回归（替换为 --output-target）
+    # --------------------------------------------------------
+    if grep -q -- '--target=' "$PI_MAKEFILE"; then
+        sed -i 's/--target=/--output-target=/g' "$PI_MAKEFILE"
+        echo "[*] Replaced --target with --output-target in $PI_MAKEFILE"
+    fi
+
 else
-    echo "[!] Warning: $PI_MAKEFILE not found, skipping LTO patch."
+    echo "[!] Warning: $PI_MAKEFILE not found, skipping pi fixes."
 fi
+
+echo "[*] arm64 pi fixes complete."
 
 # ============================================================
 # 修复 SUSFS 在 6.12+ 内核上的编译错误

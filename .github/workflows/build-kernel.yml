@@ -178,21 +178,37 @@ jobs:
       - name: Apply kernel patches
         run: bash scripts/patches.sh all
 
-            # ========== 新增：集成 NoMount ==========
-      - name: Integrate NoMount
-        if: env.ENABLE_NOMOUNT == 'true'
+      - name: Integrate NoMount (5.4, unconditional)
         run: |
           set -euo pipefail
+          NOMOUNT_REPO="https://github.com/maxsteeel/nomount.git"
+          # ⚠️ 先用 ls 确认仓库里 5.4 对应的补丁名，下面这个名字是占位
+          NOMOUNT_PATCH="nomount_5.4_kernel_integration.patch"
           NOMOUNT_DIR="${{ github.workspace }}/nomount"
+          KDIR="kernel_workspace/android-kernel"
+
           rm -rf "$NOMOUNT_DIR"
-          git clone --depth 1 "${{ env.NOMOUNT_REPO }}" "$NOMOUNT_DIR"
-          cp "$NOMOUNT_DIR/kernel/nomount.c" kernel_workspace/android-kernel/fs/
-          cp "$NOMOUNT_DIR/kernel/nomount.h" kernel_workspace/android-kernel/fs/
-          patch -p1 -d kernel_workspace/android-kernel < "$NOMOUNT_DIR/kernel/patches/${{ env.NOMOUNT_PATCH }}"
-          echo "NoMount integrated successfully."
-          # 通过 EXTRA_DEFCONFIG 注入配置
-          echo "CONFIG_NOMOUNT=y" >> "$GITHUB_ENV"
-        # ========================================
+          git clone --depth 1 "$NOMOUNT_REPO" "$NOMOUNT_DIR"
+
+          echo "[*] Available patch files in repo:"
+          ls -la "$NOMOUNT_DIR/kernel/patches/" || true
+
+          if [ ! -f "$NOMOUNT_DIR/kernel/patches/$NOMOUNT_PATCH" ]; then
+            echo "[!] Patch $NOMOUNT_PATCH not found. Check the list above and pick the 5.4 one."
+            exit 1
+          fi
+
+          cp "$NOMOUNT_DIR/kernel/nomount.c" "$KDIR/fs/"
+          cp "$NOMOUNT_DIR/kernel/nomount.h" "$KDIR/fs/"
+
+          patch -p1 -d "$KDIR" < "$NOMOUNT_DIR/kernel/patches/$NOMOUNT_PATCH"
+          echo "[*] NoMount patch applied."
+
+          # 正确注入 defconfig（不是 $GITHUB_ENV）
+          if ! grep -q '^CONFIG_NOMOUNT=y' "$KDIR/arch/arm64/configs/raphael_defconfig"; then
+            echo 'CONFIG_NOMOUNT=y' >> "$KDIR/arch/arm64/configs/raphael_defconfig"
+            echo "[*] CONFIG_NOMOUNT=y appended to raphael_defconfig"
+          fi
       
       # ⬇️ 新增：编译前修复 fair.c + 添加 rtl8188eus
       - name: Apply user fixes and drivers

@@ -168,16 +168,7 @@ jobs:
           # 通过 EXTRA_DEFCONFIG 注入配置
           echo "CONFIG_NOMOUNT=y" >> "$GITHUB_ENV"
         # ========================================
-      - name: Fix rtl8188eus Kconfig for Linux 6.12+
-        run: |
-          set -e
-          KCONFIG="kernel_workspace/android-kernel/drivers/rtl8188eus/Kconfig"
-          if [ -f "$KCONFIG" ]; then
-            sed -i 's/^[[:space:]]*---help---/help/g; s/^[[:space:]]*Help/help/g' "$KCONFIG"
-            echo "Fixed $KCONFIG"
-          else
-           echo "Warning: $KCONFIG not found, skipping."
-          fi
+
         
       - name: Apply user fixes and drivers
         run: bash scripts/user.sh

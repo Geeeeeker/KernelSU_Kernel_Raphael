@@ -168,14 +168,16 @@ jobs:
           # 通过 EXTRA_DEFCONFIG 注入配置
           echo "CONFIG_NOMOUNT=y" >> "$GITHUB_ENV"
         # ========================================
-      - name: Fix Kconfig legacy syntax for 6.12+
+      - name: Fix rtl8188eus Kconfig for Linux 6.12+
         run: |
           set -e
-          # 查找并替换所有 rtl8188eus 相关的 Kconfig 文件中的 ---help---
-          find kernel_workspace/android-kernel -path "*rtl8188eus*Kconfig*" -type f -exec sed -i 's/---help---/help/g' {} \;
-          echo "Replaced legacy ---help--- syntax in rtl8188eus Kconfig files."
-      - name: Apply kernel patches
-        run: bash scripts/patches.sh all
+          KCONFIG="kernel_workspace/android-kernel/drivers/rtl8188eus/Kconfig"
+          if [ -f "$KCONFIG" ]; then
+            sed -i 's/^[[:space:]]*---help---/help/g; s/^[[:space:]]*Help/help/g' "$KCONFIG"
+            echo "Fixed $KCONFIG"
+          else
+           echo "Warning: $KCONFIG not found, skipping."
+          fi
         
       - name: Apply user fixes and drivers
         run: bash scripts/user.sh

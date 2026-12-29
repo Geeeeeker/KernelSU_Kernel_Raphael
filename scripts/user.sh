@@ -76,3 +76,18 @@ EOF
 fi
 
 echo "[*] rtl8188eus integration complete."
+
+# 修复 arm64 pi 目录的 LTO 冲突
+PI_MAKEFILE="arch/arm64/kernel/pi/Makefile"
+if [ -f "$PI_MAKEFILE" ]; then
+    # 检查是否已经包含禁用 LTO 的行
+    if ! grep -q 'filter-out.*CC_FLAGS_LTO' "$PI_MAKEFILE"; then
+        echo "[*] Patching $PI_MAKEFILE to disable LTO for pi objects..."
+        # 在文件开头附近插入禁用 LTO 的规则
+        sed -i '/^KBUILD_CFLAGS/i # disable LTO for pi objects\nKBUILD_CFLAGS := $(filter-out $(CC_FLAGS_LTO), $(KBUILD_CFLAGS))\n' "$PI_MAKEFILE"
+    else
+        echo "[*] LTO disable rule already present in $PI_MAKEFILE"
+    fi
+else
+    echo "[!] Warning: $PI_MAKEFILE not found, skipping LTO patch."
+fi

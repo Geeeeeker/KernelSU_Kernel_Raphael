@@ -5,35 +5,74 @@ set -euo pipefail
 KERNEL_DIR=${KERNEL_DIR:?KERNEL_DIR must be set}
 cd "$KERNEL_DIR"
 
-# 3. 添加 rtl8188eus WiFi 驱动（原样）
-git clone --depth=1 --branch master https://github.com/Geeeeeker/android_kernel_xiaomi_sdm845.git rtl8188eus-repo
-if [ -d "rtl8188eus-repo/drivers/rtl8188eus" ]; then
-  cp -r rtl8188eus-repo/drivers/rtl8188eus drivers/
-  echo 'obj-$(CONFIG_RTL8188EU) += rtl8188eus/' >> drivers/Makefile
-  echo 'source "drivers/rtl8188eus/Kconfig"' >> drivers/Kconfig
-else
+# ============================================================
+# 3. 添加 rtl8188eus WiFi 驱动 (SimplyCEO 版本, 适配 6.12+)
+# ============================================================
+echo "[*] Integrating rtl8188eus driver from SimplyCEO..."
 
-grep -n 'ksu_handle_stat' fs/stat.c
-  echo "Error: rtl8188eus directory not found"
-  exit 1
+# 目标目录：内核源码树中的 drivers/rtl8188eus
+RTL_DIR="drivers/rtl8188eus"
+RTL_REPO="https://github.com/SimplyCEO/rtl8188eus.git"
+
+# 移除旧的（可能由之前步骤残留的）目录，避免冲突
+rm -rf "$RTL_DIR"
+
+# 直接克隆到目标位置。SimplyCEO 的仓库根目录就是驱动内容。
+# 使用 --depth 1 加速，--branch master 确保获取主分支。
+git clone --depth 1 --branch master "$RTL_REPO" "$RTL_DIR"
+
+# 验证关键文件是否存在
+if [ ! -f "$RTL_DIR/Makefile" ] || [ ! -f "$RTL_DIR/Kconfig" ]; then
+    echo "Error: rtl8188eus clone failed or repository structure unexpected."
+    exit 1
 fi
-rm -rf rtl8188eus-repo
+echo "[*] rtl8188eus cloned successfully into $RTL_DIR"
 
-# 4. 修复 rtl8188eus 在 clang -Werror 下触发的 -Wparentheses-equality
-#    原因：usb_halinit.c 里 if ((IS_FULL_SPEED_USB(Adapter)) ... 多包了一层括号，
-#    该驱动是第三方老代码，直接对其目录关闭该警告最安全。
-if [ -f drivers/rtl8188eus/Makefile ]; then
-  if ! grep -q 'Wno-parentheses-equality' drivers/rtl8188eus/Makefile; then
-    cat >> drivers/rtl8188eus/Makefile <<'EOF'
+# 将驱动接入内核构建系统
+# 1) 在 drivers/Makefile 中添加编译入口 (避免重复添加)
+if ! grep -q 'obj-$(CONFIG_RTL8188EU) += rtl8188eus/' drivers/Makefile; then
+    echo 'obj-$(CONFIG_RTL8188EU) += rtl8188eus/' >> drivers/Makefile
+    echo "[*] Added rtl8188eus to drivers/Makefile"
+else
+    echo "[*] rtl8188eus already in drivers/Makefile"
+fi
 
-# Third-party rtl8188eus driver: silence clang's -Werror=parentheses-equality
+# 2) 在 drivers/Kconfig 中引入驱动的 Kconfig (避免重复添加)
+if ! grep -q 'source "drivers/rtl8188eus/Kconfig"' drivers/Kconfig; then
+    echo 'source "drivers/rtl8188eus/Kconfig"' >> drivers/Kconfig
+    echo "[*] Added rtl8188eus Kconfig source to drivers/Kconfig"
+else
+    echo "[*] rtl8188eus Kconfig already sourced in drivers/Kconfig"
+fi
+
+# ------------------------------------------------------------
+# 3.1 Kconfig 语法兼容性保险 (6.12 已移除 ---help---)
+# ------------------------------------------------------------
+# SimplyCEO 的 Kconfig 很可能已经使用现代的 `help` 语法，
+# 但为应对历史版本或意外情况，保留此修复步骤。
+if [ -f "$RTL_DIR/Kconfig" ]; then
+    if grep -q -- '---help---' "$RTL_DIR/Kconfig"; then
+        sed -i 's/---help---/help/g' "$RTL_DIR/Kconfig"
+        echo "[*] Fixed legacy ---help--- syntax in rtl8188eus/Kconfig"
+    fi
+fi
+
+# ------------------------------------------------------------
+# 3.2 编译选项：抑制第三方驱动常见的严格警告
+# ------------------------------------------------------------
+# 即使 SimplyCEO 声称支持 6.12，但在 Clang + LTO + 严格 -Werror 下，
+# 旧的第三方驱动仍可能触发 -Wparentheses-equality 等警告。
+# 统一在子目录级别关闭，比逐个 patch 更稳妥。
+if [ -f "$RTL_DIR/Makefile" ]; then
+    if ! grep -q 'Wno-parentheses-equality' "$RTL_DIR/Makefile"; then
+        cat >> "$RTL_DIR/Makefile" <<'EOF'
+
+# Third-party rtl8188eus driver: silence strict Clang warnings under -Werror
 subdir-ccflags-y += -Wno-parentheses-equality
 subdir-ccflags-y += -Wno-error=parentheses-equality
 EOF
-    echo "rtl8188eus: appended -Wno-parentheses-equality to Makefile"
-  else
-    echo "rtl8188eus: -Wno-parentheses-equality already present"
-  fi
-else
-  echo "rtl8188eus: Makefile not found, skip warning suppression"
+        echo "[*] Appended warning suppression flags to rtl8188eus/Makefile"
+    fi
 fi
+
+echo "[*] rtl8188eus integration complete."

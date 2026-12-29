@@ -178,35 +178,46 @@ jobs:
       - name: Apply kernel patches
         run: bash scripts/patches.sh all
 
-      - name: Integrate NoMount (5.4, unconditional)
+      - name: Integrate NoMount (5.4, v1.1.1 archive)
         run: |
           set -euo pipefail
-          NOMOUNT_REPO="https://github.com/maxsteeel/nomount.git"
-          # ⚠️ 先用 ls 确认仓库里 5.4 对应的补丁名，下面这个名字是占位
-          NOMOUNT_PATCH="nomount_5.4_kernel_integration.patch"
-          NOMOUNT_DIR="${{ github.workspace }}/nomount"
           KDIR="kernel_workspace/android-kernel"
+          NOMOUNT_ZIP="https://github.com/maxsteeel/nomount/archive/refs/tags/v1.1.1.zip"
+          PATCH_REL="kernel/patches/nomount_5.4_kernel_integration.patch"
 
-          rm -rf "$NOMOUNT_DIR"
-          git clone --depth 1 "$NOMOUNT_REPO" "$NOMOUNT_DIR"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
 
-          echo "[*] Available patch files in repo:"
-          ls -la "$NOMOUNT_DIR/kernel/patches/" || true
+          echo "[*] Downloading NoMount v1.1.1 archive..."
+          curl -fsSL "$NOMOUNT_ZIP" -o "$WORK_DIR/nomount.zip"
 
-          if [ ! -f "$NOMOUNT_DIR/kernel/patches/$NOMOUNT_PATCH" ]; then
-            echo "[!] Patch $NOMOUNT_PATCH not found. Check the list above and pick the 5.4 one."
+          echo "[*] Extracting..."
+          unzip -q "$WORK_DIR/nomount.zip" -d "$WORK_DIR/extracted"
+
+          # 解压后的顶层目录名形如 nomount-1.1.1，用通配符匹配
+          SRC_DIR="$(find "$WORK_DIR/extracted" -maxdepth 1 -type d -name 'nomount-*' | head -n1)"
+          if [ -z "$SRC_DIR" ]; then
+            echo "[!] Extracted directory not found."
             exit 1
           fi
 
-          cp "$NOMOUNT_DIR/kernel/nomount.c" "$KDIR/fs/"
-          cp "$NOMOUNT_DIR/kernel/nomount.h" "$KDIR/fs/"
+          # 补丁位于 kernel/patches/nomount_5.4_kernel_integration.patch
+          PATCH_FILE="$SRC_DIR/$PATCH_REL"
+          if [ ! -f "$PATCH_FILE" ]; then
+            echo "[!] Patch not found: $PATCH_FILE"
+            echo "[*] Available patches:"
+            find "$SRC_DIR" -name '*.patch' -o -name '*.diff' || true
+            exit 1
+          fi
 
-          patch -p1 -d "$KDIR" < "$NOMOUNT_DIR/kernel/patches/$NOMOUNT_PATCH"
+          echo "[*] Applying patch: $PATCH_REL"
+          patch -p1 -d "$KDIR" < "$PATCH_FILE"
           echo "[*] NoMount patch applied."
 
-          # 正确注入 defconfig（不是 $GITHUB_ENV）
-          if ! grep -q '^CONFIG_NOMOUNT=y' "$KDIR/arch/arm64/configs/raphael_defconfig"; then
-            echo 'CONFIG_NOMOUNT=y' >> "$KDIR/arch/arm64/configs/raphael_defconfig"
+          # 确保 CONFIG_NOMOUNT=y 写入 defconfig
+          DEFCONFIG="$KDIR/arch/arm64/configs/raphael_defconfig"
+          if [ -f "$DEFCONFIG" ] && ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
+            echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
             echo "[*] CONFIG_NOMOUNT=y appended to raphael_defconfig"
           fi
       

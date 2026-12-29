@@ -177,7 +177,23 @@ jobs:
 
       - name: Apply kernel patches
         run: bash scripts/patches.sh all
-        
+
+            # ========== 新增：集成 NoMount ==========
+      - name: Integrate NoMount
+        if: env.ENABLE_NOMOUNT == 'true'
+        run: |
+          set -euo pipefail
+          NOMOUNT_DIR="${{ github.workspace }}/nomount"
+          rm -rf "$NOMOUNT_DIR"
+          git clone --depth 1 "${{ env.NOMOUNT_REPO }}" "$NOMOUNT_DIR"
+          cp "$NOMOUNT_DIR/kernel/nomount.c" kernel_workspace/android-kernel/fs/
+          cp "$NOMOUNT_DIR/kernel/nomount.h" kernel_workspace/android-kernel/fs/
+          patch -p1 -d kernel_workspace/android-kernel < "$NOMOUNT_DIR/kernel/patches/${{ env.NOMOUNT_PATCH }}"
+          echo "NoMount integrated successfully."
+          # 通过 EXTRA_DEFCONFIG 注入配置
+          echo "CONFIG_NOMOUNT=y" >> "$GITHUB_ENV"
+        # ========================================
+      
       # ⬇️ 新增：编译前修复 fair.c + 添加 rtl8188eus
       - name: Apply user fixes and drivers
         run: bash scripts/user.sh
